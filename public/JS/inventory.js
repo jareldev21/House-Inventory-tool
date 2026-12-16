@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocFromCache,
   setDoc,
+  onSnapshot,
 } from "https://www.gstatic.com/firebasejs/12.2.1/firebase-firestore.js";
 
 import {onAuthStateChanged, signOut} from "https://www.gstatic.com/firebasejs/12.2.1/firebase-auth.js";
@@ -51,6 +52,8 @@ let session = 0;
 let ready = false;
 
 let saving = false;
+
+let stopInventoryListener = null;
 
 let deleteQueue = Promise.resolve();
 
@@ -234,6 +237,26 @@ onAuthStateChanged(auth, (user) => {
   }
 
   loadCategories();
+
+  stopInventoryListener = onSnapshot(
+  doc(db, "users", user.uid),
+  { includeMetadataChanges: true },
+  (snapshot) => {
+    console.log(
+      "Inventory data source:",
+      snapshot.metadata.fromCache ? "Cache" : "Server"
+    );
+
+    console.log(
+      "Inventory sync:",
+      snapshot.metadata.hasPendingWrites ? "Pending" : "Synced"
+    );
+  },
+  (error) => {
+    console.error("Inventory listener error:", error);
+  }
+);
+
 });
 
 
