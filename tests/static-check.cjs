@@ -21,7 +21,8 @@ function walk(directory) {
   const references=name.endsWith('.html') ? [...source.matchAll(/(?:href|src)="([^"]+)"/g)].map(match=>match[1]) : [...source.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(match=>match[1]);
   for(const reference of references){
    if(/^(https?:|#|data:)/.test(reference))continue;
-   exactPath(reference.startsWith('/')?path.join(root,reference):path.resolve(path.dirname(file),reference));
+   const pathname = reference.split(/[?#]/,1)[0];
+   exactPath(pathname.startsWith('/')?path.join(root,pathname):path.resolve(path.dirname(file),pathname));
    checked++;
   }
   if(name.endsWith('.html')){

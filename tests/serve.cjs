@@ -8,10 +8,11 @@ function serve(port = 4173) {
         let pathname;
         try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
         catch { res.writeHead(400).end(); return; }
+        if (pathname === '/') { res.writeHead(302, {Location:'/HTML/index.html'}).end(); return; }
         const target = path.resolve(root, '.' + (pathname.endsWith('/') ? pathname + 'index.html' : pathname));
         if (!target.startsWith(root + path.sep)) { res.writeHead(403).end(); return; }
         fs.readFile(target, (error, content) => {
-            if (error) { res.writeHead(404, {'Content-Type':'text/html'}); res.end(fs.readFileSync(path.join(root,'404.html'))); return; }
+            if (error) { res.writeHead(404, {'Content-Type':'text/html'}); res.end(fs.readFileSync(path.join(root,'HTML','404.html'))); return; }
             res.writeHead(200, {'Content-Type':mime[path.extname(target)] || 'application/octet-stream'});
             res.end(content);
         });

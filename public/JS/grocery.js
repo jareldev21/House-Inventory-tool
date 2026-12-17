@@ -4,8 +4,6 @@ import {
   doc,
   getDoc,
   runTransaction,
-  setDoc,
-  onSnapshot,
 } from "https://www.gstatic.com/firebasejs/12.2.1/firebase-firestore.js";
 
 import {
@@ -34,10 +32,6 @@ let items = [],
 let selectedItemId = null;
 
 let groceryDrag = null;
-
-let stopGrocerySync = null;
-
-let pendingGroceryWrites = 0;
 
 const money = (value) =>
   "₱" +
@@ -122,6 +116,7 @@ function controls() {
     .forEach((node) => (node.disabled = disabled));
 
   byId("logout-button").disabled = saving;
+  byId("retryGrocery").disabled = saving;
 
   byId("clearGroceryBtn").disabled =
   !ready || saving || items.length === 0;
@@ -482,11 +477,7 @@ async function load() {
 
     version = inventoryVersion(items);
 
-    const snapshot = personal;
-
-    if (token !== session) return;
-
-    const records = snapshot.exists() ? (snapshot.data().categories ?? []) : [];
+    const records = data.categories ?? [];
 
     categories = normalizeCategories(records);
 
@@ -502,6 +493,7 @@ async function load() {
     categoryVersion = inventoryVersion(records);
 
     ready = true;
+    byId("retryGrocery").hidden = false;
     feedback("List loaded. Changes save to your account.");
     const requested = new URLSearchParams(location.search).get("import");
     if (requested === "low" || requested === "unavailable") {
@@ -521,10 +513,6 @@ async function load() {
   }
 }
 onAuthStateChanged(auth, (value) => {
-
-  stopGrocerySync?.();
-
-  stopGrocerySync = null;
 
   session++;
 
@@ -551,30 +539,9 @@ onAuthStateChanged(auth, (value) => {
     return;
   }
 
-  stopGrocerySync = onSnapshot(
-  doc(db, "users", value.uid),
-  { includeMetadataChanges: true },
-  (snapshot) => {
-    console.log(
-      "Firestore sync:",
-      snapshot.metadata.hasPendingWrites ? "Pending" : "No pending writes"
-    );
-  },
-  (error) => console.error("Sync listener failed:", error)
-);
-
   load();
 
 });
-
-function writeGroceryToCloud(nextItems,uid) {
-
-  return setDoc(
-    doc(db, "users", uid),
-    { groceryItems: nextItems },
-    { merge: true }
-  );
-}
 
 async function saveList(next) {
   if (!ready || saving || !user) return false;
@@ -595,7 +562,15 @@ async function saveList(next) {
   feedback("Saving grocery list…");
 
   try {
-    await writeGroceryToCloud(next, uid);
+    await runTransaction(db, async (transaction) => {
+      const reference = doc(db, "users", uid);
+      const snapshot = await transaction.get(reference);
+      const stored = snapshot.exists() ? (snapshot.data().groceryItems ?? []) : [];
+      if (inventoryVersion(stored) !== expected) throw new Error("grocery-conflict");
+      if (token !== session || auth.currentUser?.uid !== uid)
+        throw new Error("session-changed");
+      transaction.set(reference, { groceryItems: next }, { merge: true });
+    });
 
     if (token !== session) return false;
 
@@ -606,11 +581,10 @@ async function saveList(next) {
     return true;
 
   } catch (error) {
-    items = previousItems;
-
     console.error("Grocery save failed", error);
 
     if (token === session) {
+      items = previousItems;
       const conflict = error.message === "grocery-conflict";
       feedback(
         conflict
@@ -877,11 +851,6 @@ if (success) {
 
 function openInventory(item) {
 
-  if (pendingGroceryWrites > 0) {
-  feedback("Grocery changes are still syncing. Try again shortly.");
-  return;
-  }
-
   if (!ready || saving || item.source || item.inventoryAdded) return;
 
   selectedItemId = item.id;
@@ -909,12 +878,6 @@ byId("cancelInventory").addEventListener("click", () =>
 byId("inventoryForm").addEventListener("submit", async (event) => {
 
   event.preventDefault();
-
-  if (pendingGroceryWrites > 0) {
-  byId("inventoryError").textContent =
-    "Wait for Grocery changes to sync before adding to Inventory.";
-  return;
-  }
 
   if (!ready || saving || !user) return;
 

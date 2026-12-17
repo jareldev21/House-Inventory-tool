@@ -5,8 +5,7 @@ import {
   doc,
   getDoc,
   getDocFromCache,
-  setDoc,
-  onSnapshot,
+  runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.2.1/firebase-firestore.js";
 
 import {onAuthStateChanged, signOut} from "https://www.gstatic.com/firebasejs/12.2.1/firebase-auth.js";
@@ -52,10 +51,6 @@ let session = 0;
 let ready = false;
 
 let saving = false;
-
-let stopInventoryListener = null;
-
-let deleteQueue = Promise.resolve();
 
 let pendingDeletes = 0;
 
@@ -117,72 +112,40 @@ function updateControls() {
 async function loadCategories() {
   if (!currentUser || saving) return;
 
-  const loadStartedAt = performance.now();
-
   const requestSession = ++session;
-
   const user = currentUser;
+  const reference = doc(db, "users", user.uid);
 
   ready = false;
-
   categories = [];
-
   renderCategories();
-
   message("Loading your inventory…");
-
   byId("retryLoad").hidden = true;
 
   try {
-
+    // Show a cached copy while loading the latest personal document.
     try {
-
-    const cachedPersonal = await getDocFromCache(doc(db, "users", user.uid));
-
-    console.log("Personal inventory cache:", cachedPersonal.exists());
-
-    if (cachedPersonal.exists() && requestSession === session) {
-
-      categories = normalizeCategories(cachedPersonal.data().categories ?? []);
-
-      renderCategories();
-
-      console.log(
-        "Cached inventory rendered in:",
-        Math.round(performance.now() - loadStartedAt),
-        "ms"
-      );
-
-      message("Showing cached inventory. Checking for updates...");
-}
-
-} catch (error) {
-    console.log("Personal inventory not cached yet.");
-}
-    console.time("Initial Firestore read");
-
-    const personal = await getDoc(doc(db, "users", user.uid));
-
-    console.timeEnd("Initial Firestore read");
+      const cached = await getDocFromCache(reference);
+      if (cached.exists() && requestSession === session) {
+        categories = normalizeCategories(cached.data().categories ?? []);
+        renderCategories();
+        message("Showing cached inventory. Checking for updates...");
+      }
+    } catch {
+      // A first visit may have no cache.
+    }
 
     if (requestSession !== session) return;
-
-    const snapshot = personal;
-
+    const snapshot = await getDoc(reference);
     if (requestSession !== session) return;
 
     const records = snapshot.exists() ? (snapshot.data().categories ?? []) : [];
-
     categories = normalizeCategories(records);
-
     savedVersion = inventoryVersion(records);
-
     ready = true;
-
+    byId("retryLoad").hidden = false;
     activeCategory = "all";
-
     message("Inventory loaded. Changes are saved to your account.");
-
   } catch (error) {
     if (requestSession !== session) return;
     console.error("Inventory load failed:", error);
@@ -192,80 +155,47 @@ async function loadCategories() {
     );
     byId("retryLoad").hidden = false;
   }
-
   renderCategories();
-
-  console.log(
-    "Total inventory loading:",
-    Math.round(performance.now() - loadStartedAt),
-    "ms"
-  );
-
 }
 
 onAuthStateChanged(auth, (user) => {
-
-  console.log("Auth callback reached at:", Math.round(performance.now()), "ms");
-
   session++;
-
   clearDrag();
-
   currentUser = user;
-
   ready = false;
-
   saving = false;
-
+  pendingDeletes = 0;
   categories = [];
-
+  savedVersion = inventoryVersion([]);
   activeCategory = "all";
-
   activeFilter = "all";
-
   byId("search").value = "";
-
   categoryModal.close();
-
   itemModal.close();
-
   renderCategories();
 
   if (!user) {
     window.location.href = "index.html";
     return;
   }
-
   loadCategories();
-
-  stopInventoryListener = onSnapshot(
-  doc(db, "users", user.uid),
-  { includeMetadataChanges: true },
-  (snapshot) => {
-    console.log(
-      "Inventory data source:",
-      snapshot.metadata.fromCache ? "Cache" : "Server"
-    );
-
-    console.log(
-      "Inventory sync:",
-      snapshot.metadata.hasPendingWrites ? "Pending" : "Synced"
-    );
-  },
-  (error) => {
-    console.error("Inventory listener error:", error);
-  }
-);
-
 });
 
-
-function writeCategoriesToCloud(nextCategories, uid) {
-  return setDoc(
-    doc(db, "users", uid),
-    { categories: nextCategories },
-    { merge: true }
-  );
+// Only write to the signed-in user's document. Check the last loaded
+// inventory so a stale tab cannot overwrite newer changes.
+async function writeCategoriesToCloud(nextCategories, uid, token) {
+  const expectedVersion = savedVersion;
+  const reference = doc(db, "users", uid);
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(reference);
+    const records = snapshot.exists() ? (snapshot.data().categories ?? []) : [];
+    if (inventoryVersion(records) !== expectedVersion)
+      throw new Error("inventory-conflict");
+    if (token !== session || auth.currentUser?.uid !== uid)
+      throw new Error("session-changed");
+    transaction.set(reference, { categories: nextCategories }, { merge: true });
+  });
+  if (token === session) savedVersion = inventoryVersion(nextCategories);
 }
 
 // Transactions reject stale tabs; merge preserves unrelated user-document fields.
@@ -289,11 +219,7 @@ async function saveCategories(nextCategories) {
   renderCategories();
 
   try {
-    console.time("Firestore write");
-
-    await writeCategoriesToCloud(nextCategories, user.uid);
-
-    console.timeEnd("Firestore write");
+    await writeCategoriesToCloud(nextCategories, user.uid, requestSession);
 
     if (requestSession !== session) return false;
 
@@ -313,13 +239,13 @@ async function saveCategories(nextCategories) {
 
     message(
       conflict
-        ? "Inventory changed in another tab or by another member. Close this form and refresh inventory before editing again."
+        ? "Inventory changed in another tab or device. Close this form and refresh inventory before editing again."
         : "Could not save. Your saved inventory is unchanged; check your connection or permissions and try again.",
       true,
     );
     document.querySelectorAll("dialog[open] .form-error").forEach((element) => {
       element.textContent = conflict
-        ? "Another tab changed your inventory. Close this form and reload inventory."
+        ? "Another tab or device changed your inventory. Close this form and reload inventory."
         : "Save failed. Your input is still here. Please try again.";
     });
 
@@ -437,8 +363,9 @@ categoryForm.addEventListener("submit", async (event) => {
 
   if (!(await savePromise) && requestSession === session) {
     categoryModal.showModal();
-    byId("categoryError").textContent =
-      "Save failed. Your changes were not saved.";
+    byId("categoryError").textContent = ready
+      ? "Save failed. Your changes were not saved."
+      : "Another tab or device changed your inventory. Close this form and reload.";
   }
 
 });
@@ -489,7 +416,9 @@ itemForm.addEventListener("submit", async (event) => {
 
     if (!(await savePromise) && requestSession === session) {
       itemModal.showModal();
-      byId("itemError").textContent = "Save failed. Please try again.";
+      byId("itemError").textContent = ready
+        ? "Save failed. Please try again."
+        : "Another tab or device changed your inventory. Close this form and reload.";
     }
     
   } catch (error) {
@@ -507,7 +436,7 @@ async function flushDeletions(uid, token) {
       const snapshot = structuredClone(categories);
       const count = pendingDeletes;
 
-      await writeCategoriesToCloud(snapshot, uid);
+      await writeCategoriesToCloud(snapshot, uid, token);
 
       if (token !== session) return;
 
@@ -553,7 +482,7 @@ function queueDeletion(next) {
   message("Saving deletions…");
 
   if (shouldStart) {
-    deleteQueue = flushDeletions(uid, token);
+    void flushDeletions(uid, token);
   }
 }
 
@@ -909,8 +838,6 @@ function renderItem(category, item) {
 
 function renderCategories() {
 
-  console.time("Inventory rendering");
-
   const total = categories.reduce(
     (sum, category) => sum + category.items.length,
     0,
@@ -1058,7 +985,6 @@ function renderCategories() {
 
   updateControls();
 
-  console.timeEnd("Inventory rendering");
 }
 
 // 7. Search, filtering, and event listeners
