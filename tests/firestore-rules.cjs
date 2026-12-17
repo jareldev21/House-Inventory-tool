@@ -9,7 +9,6 @@ if (!host || !/^(127\.0\.0\.1|localhost):\d+$/.test(host)) {
 const project = 'demo-homehub';
 const base = 'http://' + host + '/v1/projects/' + project + '/databases/(default)/documents/';
 const owner = 'owner-' + randomUUID();
-const member = 'member-' + randomUUID();
 const outsider = 'outsider-' + randomUUID();
 const id = randomUUID().replaceAll('-', '');
 function token(uid) {
@@ -38,24 +37,34 @@ async function check(method, path, uid, data, allowed) {
     checks++;
 }
 (async () => {
-    const record = {ownerId:owner,members:[owner],categories:[]};
-    await check('PATCH','users/' + owner,owner,{categories:[]},true);
+    const personal = {categories:[{name:'Kitchen',items:[]}],groceryItems:[]};
+    const legacy = {ownerId:owner,members:[owner,outsider],categories:[]};
+    await check('PATCH','users/' + owner,owner,personal,true);
+    await check('GET','users/' + owner,owner,null,true);
+    await check('PATCH','users/' + owner,owner,{...personal,groceryItems:[{name:'Rice'}]},true);
+    await check('GET','users/' + owner,null,null,false);
+    await check('PATCH','users/' + owner,null,personal,false);
     await check('GET','users/' + owner,outsider,null,false);
-    await check('PATCH','users/' + owner,outsider,{categories:[]},false);
-    await check('PATCH','inventories/' + id,owner,record,true);
-    await check('GET','inventories/' + id,null,null,false);
-    await check('GET','inventories/' + id,member,null,true); // Possession of ID grants signed-in read.
-    await check('GET','inventories',member,null,false); // No inventory enumeration.
-    await check('PATCH','inventories/' + id,member,{...record,categories:[{name:'Unauthorized',items:[]}]},false);
-    await check('PATCH','inventories/' + id,member,{...record,members:[owner,outsider]},false);
-    const joined = {...record,members:[owner,member]};
-    await check('PATCH','inventories/' + id,member,joined,true);
-    const edited = {...joined,categories:[{name:'Kitchen',items:[]}]};
-    await check('PATCH','inventories/' + id,member,edited,true);
-    await check('PATCH','inventories/' + id,member,{...edited,ownerId:member},false);
-    await check('PATCH','inventories/' + id,member,{...edited,members:[member]},false);
-    await check('PATCH','inventories/' + id,member,{...edited,categories:'invalid'},false);
-    await check('DELETE','inventories/' + id,member,null,false);
-    await check('PATCH','inventories/not-a-sharing-id',owner,record,false);
+    await check('PATCH','users/' + owner,outsider,personal,false);
+    await check('DELETE','users/' + owner,outsider,null,false);
+    await check('PATCH','users/' + outsider,outsider,personal,true);
+    await check('GET','users/' + outsider,outsider,null,true);
+    await check('GET','users/' + outsider,owner,null,false);
+    await check('GET','users',owner,null,false);
+    // Seed a legacy shared record using the emulator's admin token so reads
+    // are tested against an existing document rather than a missing one.
+    const seeded = await fetch(base + 'inventories/' + id, {
+        method:'PATCH',
+        headers:{'Content-Type':'application/json',Authorization:'Bearer owner'},
+        body:JSON.stringify({fields:fields(legacy)})
+    });
+    assert.ok(seeded.ok, 'Could not seed legacy record: ' + await seeded.text());
+    for (const uid of [owner,outsider,null]) {
+        await check('GET','inventories/' + id,uid,null,false);
+        await check('PATCH','inventories/' + id,uid,legacy,false);
+        await check('DELETE','inventories/' + id,uid,null,false);
+        await check('GET','inventories',uid,null,false);
+    }
+    await check('PATCH','inventories/' + randomUUID().replaceAll('-', ''),owner,legacy,false);
     console.log('PASS: ' + checks + ' Firestore Rules checks.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

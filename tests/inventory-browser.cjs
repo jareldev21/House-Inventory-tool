@@ -9,7 +9,7 @@ const mock = name => fs.readFileSync(path.join(__dirname,name+'.mock.js'),'utf8'
  const server = serve();
  let browser;
  try {
-  browser = await chromium.launch({channel:'msedge',headless:true});
+  browser = await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {channel:'msedge'})});
   const context = await browser.newContext({viewport:{width:1440,height:1000}});
   const routeRequests = async route => {
    const url = route.request().url();
@@ -233,38 +233,34 @@ const mock = name => fs.readFileSync(path.join(__dirname,name+'.mock.js'),'utf8'
   await page.locator('#password').fill('test-password');
   await page.getByRole('button',{name:'Login',exact:true}).click();
   await page.waitForURL('**/home.html');
-  // Connect two authenticated users to one shared inventory without merging personal data.
+  // Old sharing preferences must be ignored without deleting personal or legacy data.
+  await page.evaluate(()=>{
+   const key='test-doc-test-user';
+   const personal=JSON.parse(localStorage.getItem(key));
+   personal.activeInventoryId='a'.repeat(32);
+   localStorage.setItem(key,JSON.stringify(personal));
+   localStorage.setItem('test-doc-inventories:'+'a'.repeat(32),JSON.stringify({categories:[{name:'Legacy shared only',items:[]}]}));
+  });
   await page.goto('http://127.0.0.1:4173/HTML/inventory.html');
   await page.getByRole('heading',{name:'Other tab',exact:true}).waitFor();
-  const personalBefore = await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')).categories);
-  await page.locator('#createSharedBtn').click();
-  await page.getByRole('heading',{name:'Shared inventory',exact:true}).waitFor();
-  const sharedId = await page.locator('#sharedInventoryId').inputValue();
-  assert.match(sharedId,/^[a-f0-9]{32}$/);
-  await page.reload();
-  await page.getByRole('heading',{name:'Shared inventory',exact:true}).waitFor();
-  assert.equal(await page.locator('#sharedInventoryId').inputValue(),sharedId);
-  await page.evaluate(()=>{localStorage.setItem('test-user',JSON.stringify({uid:'second-user'}));window.authCallback({uid:'second-user'});});
-  await page.getByText('Make room for a little order.',{exact:false}).waitFor();
-  await page.locator('#joinInventoryId').fill('bad-id');
-  await page.locator('#joinInventoryBtn').click();
-  await page.getByText('Enter the complete 32-character inventory ID.',{exact:true}).waitFor();
-  await page.locator('#joinInventoryId').fill('0'.repeat(32));
-  await page.locator('#joinInventoryBtn').click();
-  await page.getByText('No inventory matches that ID.',{exact:false}).waitFor();
-  await page.locator('#joinInventoryId').fill(sharedId);
-  await page.locator('#joinInventoryBtn').click();
-  await page.getByRole('heading',{name:'Other tab',exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Legacy shared only',exact:true}).count(),0);
+  assert.equal(await page.locator('#createSharedBtn,#joinInventoryBtn,#sharedInventoryId,#personalInventoryBtn').count(),0);
+  const personalBefore=await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')));
+  await page.locator('#retryLoad').click();
+  await page.getByText('Inventory loaded.',{exact:false}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user'))),personalBefore);
   await page.getByRole('button',{name:'Edit Legacy Rice',exact:true}).click();
   await page.locator('#itemStatus').selectOption('available');
   await page.getByRole('button',{name:'Save Item',exact:true}).click();
-  await page.locator('#itemModal').waitFor({state:'hidden'});
+  await page.getByText('All changes saved.').waitFor();
+  await page.reload();
+  await page.locator('.item-card').filter({hasText:'Legacy Rice'}).getByText('Available',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-inventories:'+'a'.repeat(32)))),{categories:[{name:'Legacy shared only',items:[]}]});
+  await page.evaluate(()=>{localStorage.setItem('test-user',JSON.stringify({uid:'second-user'}));window.authCallback({uid:'second-user'});});
+  await page.getByText('Make room for a little order.',{exact:false}).waitFor();
+  assert.equal(await page.locator('.item-card').count(),0);
   await page.evaluate(()=>{localStorage.setItem('test-user',JSON.stringify({uid:'test-user'}));window.authCallback({uid:'test-user'});});
   await page.locator('.item-card').filter({hasText:'Legacy Rice'}).getByText('Available',{exact:true}).waitFor();
-  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')).categories),personalBefore);
-  await page.locator('#personalInventoryBtn').click();
-  await page.getByRole('heading',{name:'Personal inventory',exact:true}).waitFor();
-  await page.locator('.item-card').filter({hasText:'Legacy Rice'}).getByText('Unavailable',{exact:true}).waitFor();
   await page.goto('http://127.0.0.1:4173/HTML/home.html');
   await page.getByRole('link',{name:'Open Grocery List'}).click();
   await page.waitForURL('**/grocery.html');
@@ -284,19 +280,19 @@ const mock = name => fs.readFileSync(path.join(__dirname,name+'.mock.js'),'utf8'
   await page.getByText('Quantity not recorded · Price not recorded',{exact:false}).waitFor();
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')).groceryItems.find(item=>item.name==='Dish soap').boughtQuantity),null);
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')).groceryItems.find(item=>item.name==='Dish soap').price),null);
-  await page.locator('#groceryList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Edit purchase'}).click();
+  await page.locator('#groceryBoughtList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Edit purchase'}).click();
   await page.locator('#boughtQuantity').fill('2.5');
   await page.locator('#boughtPrice').fill('35.50');
   await page.locator('#boughtForm button[type="submit"]').click();
   await page.getByText('Quantity: 2.5 · ₱35.50',{exact:false}).waitFor();
   await page.reload();
   await page.getByText('Quantity: 2.5 · ₱35.50',{exact:false}).waitFor();
-  await page.locator('#groceryList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Edit purchase'}).click();
+  await page.locator('#groceryBoughtList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Edit purchase'}).click();
   await page.locator('#boughtQuantity').fill('');
   await page.locator('#boughtForm button[type="submit"]').click();
   await page.getByText('Quantity not recorded · ₱35.50',{exact:false}).waitFor();
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-doc-test-user')).groceryItems.find(item=>item.name==='Dish soap').boughtQuantity),null);
-  await page.locator('#groceryList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Remove'}).click();
+  await page.locator('#groceryBoughtList .grocery-item').filter({hasText:'Dish soap'}).getByRole('button',{name:'Remove'}).click();
   await page.getByText('Dish soap',{exact:true}).waitFor({state:'hidden'});
   await page.getByRole('link',{name:'Home'}).click();
   await page.waitForURL('**/home.html');
@@ -318,7 +314,7 @@ const mock = name => fs.readFileSync(path.join(__dirname,name+'.mock.js'),'utf8'
   await page.locator('#google-sign-in').click();
   await page.waitForURL('**/home.html');
   assert.deepEqual(errors,[]);
-  console.log('PASS: mocked Google/password login, shared inventory creation/join/edit, personal preservation, category/item CRUD, manual statuses, reload, save/load failures, stale-tab protection, user isolation, grocery CRUD/order and persistence, category/item drag ordering, responsive layouts; no uncaught page errors.');
+  console.log('PASS: mocked Google/password login, legacy preference ignored, personal preservation, category/item CRUD, manual statuses, reload, save/load failures, stale-tab protection, user isolation, grocery CRUD/order and persistence, category/item drag ordering, responsive layouts; no uncaught page errors.');
  } finally { await browser?.close(); server.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
